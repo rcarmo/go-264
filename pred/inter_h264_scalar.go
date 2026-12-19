@@ -3,6 +3,12 @@ package pred
 // interPredLumaH264Scalar preserves sequential source reads and output writes
 // when library callers overlap the two buffers. It also serves as the simple
 // scalar reference for architecture-specific interpolation tests.
+//
+// Intermediate reads whose values never reach the output (for example the
+// horizontal half-pel term at fy==2, which the mcXY switch discards) are
+// omitted: clampRef is pure, so dropping a dead read cannot change the result
+// even when out and ref alias. Every read that does feed the output keeps its
+// original position relative to the other reads and to the output write.
 func interPredLumaH264Scalar(out []uint8, outStride int, ref []uint8, refStride int, baseX, baseY, w, h int, mv MotionVector) {
 	if w <= 0 || h <= 0 || outStride < w || len(out) < w || h-1 > (len(out)-w)/outStride || refStride <= 0 || len(ref) == 0 {
 		return
@@ -12,15 +18,11 @@ func interPredLumaH264Scalar(out []uint8, outStride int, ref []uint8, refStride 
 	ix, iy := mvx>>2, mvy>>2
 	fx, fy := mvx&3, mvy&3
 
-	getRef := func(x, y int) int {
-		return int(clampRef(ref, refStride, x, y, refH))
-	}
-
 	if fx == 0 && fy == 0 {
 		// Integer pel
 		for y := 0; y < h; y++ {
 			for x := 0; x < w; x++ {
-				out[y*outStride+x] = uint8(getRef(baseX+ix+x, baseY+iy+y))
+				out[y*outStride+x] = clampRef(ref, refStride, baseX+ix+x, baseY+iy+y, refH)
 			}
 		}
 		return
@@ -34,17 +36,29 @@ func interPredLumaH264Scalar(out []uint8, outStride int, ref []uint8, refStride 
 				rx := baseX + ix + x
 				if fx == 2 {
 					// Half pel horizontal: 6-tap
-					v := h264Tap6(getRef(rx-2, ry), getRef(rx-1, ry), getRef(rx, ry), getRef(rx+1, ry), getRef(rx+2, ry), getRef(rx+3, ry))
+					v := h264Tap6(
+						int(clampRef(ref, refStride, rx-2, ry, refH)),
+						int(clampRef(ref, refStride, rx-1, ry, refH)),
+						int(clampRef(ref, refStride, rx, ry, refH)),
+						int(clampRef(ref, refStride, rx+1, ry, refH)),
+						int(clampRef(ref, refStride, rx+2, ry, refH)),
+						int(clampRef(ref, refStride, rx+3, ry, refH)))
 					out[y*outStride+x] = clip8i((v + 16) >> 5)
 				} else {
 					// Quarter pel: average of integer and half
-					half := h264Tap6(getRef(rx-2, ry), getRef(rx-1, ry), getRef(rx, ry), getRef(rx+1, ry), getRef(rx+2, ry), getRef(rx+3, ry))
+					half := h264Tap6(
+						int(clampRef(ref, refStride, rx-2, ry, refH)),
+						int(clampRef(ref, refStride, rx-1, ry, refH)),
+						int(clampRef(ref, refStride, rx, ry, refH)),
+						int(clampRef(ref, refStride, rx+1, ry, refH)),
+						int(clampRef(ref, refStride, rx+2, ry, refH)),
+						int(clampRef(ref, refStride, rx+3, ry, refH)))
 					halfPel := clip8i((half + 16) >> 5)
 					var intPel uint8
 					if fx == 1 {
-						intPel = uint8(getRef(rx, ry))
+						intPel = clampRef(ref, refStride, rx, ry, refH)
 					} else {
-						intPel = uint8(getRef(rx+1, ry))
+						intPel = clampRef(ref, refStride, rx+1, ry, refH)
 					}
 					out[y*outStride+x] = uint8((int(intPel) + int(halfPel) + 1) >> 1)
 				}
@@ -60,16 +74,28 @@ func interPredLumaH264Scalar(out []uint8, outStride int, ref []uint8, refStride 
 			for x := 0; x < w; x++ {
 				rx := baseX + ix + x
 				if fy == 2 {
-					v := h264Tap6(getRef(rx, ry-2), getRef(rx, ry-1), getRef(rx, ry), getRef(rx, ry+1), getRef(rx, ry+2), getRef(rx, ry+3))
+					v := h264Tap6(
+						int(clampRef(ref, refStride, rx, ry-2, refH)),
+						int(clampRef(ref, refStride, rx, ry-1, refH)),
+						int(clampRef(ref, refStride, rx, ry, refH)),
+						int(clampRef(ref, refStride, rx, ry+1, refH)),
+						int(clampRef(ref, refStride, rx, ry+2, refH)),
+						int(clampRef(ref, refStride, rx, ry+3, refH)))
 					out[y*outStride+x] = clip8i((v + 16) >> 5)
 				} else {
-					half := h264Tap6(getRef(rx, ry-2), getRef(rx, ry-1), getRef(rx, ry), getRef(rx, ry+1), getRef(rx, ry+2), getRef(rx, ry+3))
+					half := h264Tap6(
+						int(clampRef(ref, refStride, rx, ry-2, refH)),
+						int(clampRef(ref, refStride, rx, ry-1, refH)),
+						int(clampRef(ref, refStride, rx, ry, refH)),
+						int(clampRef(ref, refStride, rx, ry+1, refH)),
+						int(clampRef(ref, refStride, rx, ry+2, refH)),
+						int(clampRef(ref, refStride, rx, ry+3, refH)))
 					halfPel := clip8i((half + 16) >> 5)
 					var intPel uint8
 					if fy == 1 {
-						intPel = uint8(getRef(rx, ry))
+						intPel = clampRef(ref, refStride, rx, ry, refH)
 					} else {
-						intPel = uint8(getRef(rx, ry+1))
+						intPel = clampRef(ref, refStride, rx, ry+1, refH)
 					}
 					out[y*outStride+x] = uint8((int(intPel) + int(halfPel) + 1) >> 1)
 				}
@@ -88,12 +114,18 @@ func interPredLumaH264Scalar(out []uint8, outStride int, ref []uint8, refStride 
 			ry := baseY + iy + y
 			for x := 0; x < w; x++ {
 				rx := baseX + ix + x
-				tmpH[(y+2)*w+x] = h264Tap6(getRef(rx-2, ry), getRef(rx-1, ry), getRef(rx, ry), getRef(rx+1, ry), getRef(rx+2, ry), getRef(rx+3, ry))
+				tmpH[(y+2)*w+x] = h264Tap6(
+					int(clampRef(ref, refStride, rx-2, ry, refH)),
+					int(clampRef(ref, refStride, rx-1, ry, refH)),
+					int(clampRef(ref, refStride, rx, ry, refH)),
+					int(clampRef(ref, refStride, rx+1, ry, refH)),
+					int(clampRef(ref, refStride, rx+2, ry, refH)),
+					int(clampRef(ref, refStride, rx+3, ry, refH)))
 			}
 		}
 		for y := 0; y < h; y++ {
 			for x := 0; x < w; x++ {
-				v := h264Tap6(tmpH[(y)*w+x], tmpH[(y+1)*w+x], tmpH[(y+2)*w+x], tmpH[(y+3)*w+x], tmpH[(y+4)*w+x], tmpH[(y+5)*w+x])
+				v := h264Tap6(tmpH[y*w+x], tmpH[(y+1)*w+x], tmpH[(y+2)*w+x], tmpH[(y+3)*w+x], tmpH[(y+4)*w+x], tmpH[(y+5)*w+x])
 				out[y*outStride+x] = clip8i((v + 512) >> 10)
 			}
 		}
@@ -105,10 +137,25 @@ func interPredLumaH264Scalar(out []uint8, outStride int, ref []uint8, refStride 
 	// with one coordinate at half-pel average that directional half-pel with the
 	// true diagonal half-pel (HV). Using only H/V halves for mc21/mc12/etc. makes
 	// P/B inter prediction visibly drift even when CABAC and MVs are correct.
+	//
+	// Each mcXY case below computes only the terms it consumes. The former
+	// code computed hHalf and vHalf unconditionally, then selected; the unused
+	// term's reads were dead (clampRef is pure) and are skipped. Kept reads
+	// retain their original order: for fx==2 the horizontal half-pel is read
+	// before hvHalf; for fy==2 the vertical half-pel is read before hvHalf;
+	// odd/odd reads horizontal then vertical. hvHalf itself still reads rows
+	// ry-2..ry+3 in order, columns rx-2..rx+3 within each row.
 	hvHalf := func(rx, ry int) uint8 {
 		var tmp [6]int
 		for yy := -2; yy <= 3; yy++ {
-			tmp[yy+2] = h264Tap6(getRef(rx-2, ry+yy), getRef(rx-1, ry+yy), getRef(rx, ry+yy), getRef(rx+1, ry+yy), getRef(rx+2, ry+yy), getRef(rx+3, ry+yy))
+			ryy := ry + yy
+			tmp[yy+2] = h264Tap6(
+				int(clampRef(ref, refStride, rx-2, ryy, refH)),
+				int(clampRef(ref, refStride, rx-1, ryy, refH)),
+				int(clampRef(ref, refStride, rx, ryy, refH)),
+				int(clampRef(ref, refStride, rx+1, ryy, refH)),
+				int(clampRef(ref, refStride, rx+2, ryy, refH)),
+				int(clampRef(ref, refStride, rx+3, ryy, refH)))
 		}
 		v := h264Tap6(tmp[0], tmp[1], tmp[2], tmp[3], tmp[4], tmp[5])
 		return clip8i((v + 512) >> 10)
@@ -117,24 +164,57 @@ func interPredLumaH264Scalar(out []uint8, outStride int, ref []uint8, refStride 
 		ry := baseY + iy + y
 		for x := 0; x < w; x++ {
 			rx := baseX + ix + x
-			hRow := ry
-			if fy == 3 {
-				hRow = ry + 1
-			}
-			hHalf := clip8i((h264Tap6(getRef(rx-2, hRow), getRef(rx-1, hRow), getRef(rx, hRow), getRef(rx+1, hRow), getRef(rx+2, hRow), getRef(rx+3, hRow)) + 16) >> 5)
-			vCol := rx
-			if fx == 3 {
-				vCol = rx + 1
-			}
-			vHalf := clip8i((h264Tap6(getRef(vCol, ry-2), getRef(vCol, ry-1), getRef(vCol, ry), getRef(vCol, ry+1), getRef(vCol, ry+2), getRef(vCol, ry+3)) + 16) >> 5)
 			var a, b uint8
 			switch {
 			case fx == 2:
-				a, b = hHalf, hvHalf(rx, ry)
+				hRow := ry
+				if fy == 3 {
+					hRow = ry + 1
+				}
+				a = clip8i((h264Tap6(
+					int(clampRef(ref, refStride, rx-2, hRow, refH)),
+					int(clampRef(ref, refStride, rx-1, hRow, refH)),
+					int(clampRef(ref, refStride, rx, hRow, refH)),
+					int(clampRef(ref, refStride, rx+1, hRow, refH)),
+					int(clampRef(ref, refStride, rx+2, hRow, refH)),
+					int(clampRef(ref, refStride, rx+3, hRow, refH))) + 16) >> 5)
+				b = hvHalf(rx, ry)
 			case fy == 2:
-				a, b = vHalf, hvHalf(rx, ry)
+				vCol := rx
+				if fx == 3 {
+					vCol = rx + 1
+				}
+				a = clip8i((h264Tap6(
+					int(clampRef(ref, refStride, vCol, ry-2, refH)),
+					int(clampRef(ref, refStride, vCol, ry-1, refH)),
+					int(clampRef(ref, refStride, vCol, ry, refH)),
+					int(clampRef(ref, refStride, vCol, ry+1, refH)),
+					int(clampRef(ref, refStride, vCol, ry+2, refH)),
+					int(clampRef(ref, refStride, vCol, ry+3, refH))) + 16) >> 5)
+				b = hvHalf(rx, ry)
 			default:
-				a, b = hHalf, vHalf
+				hRow := ry
+				if fy == 3 {
+					hRow = ry + 1
+				}
+				vCol := rx
+				if fx == 3 {
+					vCol = rx + 1
+				}
+				a = clip8i((h264Tap6(
+					int(clampRef(ref, refStride, rx-2, hRow, refH)),
+					int(clampRef(ref, refStride, rx-1, hRow, refH)),
+					int(clampRef(ref, refStride, rx, hRow, refH)),
+					int(clampRef(ref, refStride, rx+1, hRow, refH)),
+					int(clampRef(ref, refStride, rx+2, hRow, refH)),
+					int(clampRef(ref, refStride, rx+3, hRow, refH))) + 16) >> 5)
+				b = clip8i((h264Tap6(
+					int(clampRef(ref, refStride, vCol, ry-2, refH)),
+					int(clampRef(ref, refStride, vCol, ry-1, refH)),
+					int(clampRef(ref, refStride, vCol, ry, refH)),
+					int(clampRef(ref, refStride, vCol, ry+1, refH)),
+					int(clampRef(ref, refStride, vCol, ry+2, refH)),
+					int(clampRef(ref, refStride, vCol, ry+3, refH))) + 16) >> 5)
 			}
 			out[y*outStride+x] = uint8((int(a) + int(b) + 1) >> 1)
 		}
